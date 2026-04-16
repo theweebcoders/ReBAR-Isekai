@@ -346,7 +346,7 @@ StatusVar enum (from `ReBarDxe/include/StatusVar.h`):
 | Code | Name | Meaning |
 |------|------|---------|
 | 10 | NotLoaded | Driver didn't load |
-| 20–50 | Configured / Cleared / etc | intermediate |
+| 20–50 | various intermediate states | see `StatusVar.h` if you hit one |
 | 60 | BridgeFound | Hook fired, bridge seen |
 | 70 | GpuFound | Hook fired, GPU matched selector |
 | 80 | GpuStrapsConfigured | Straps write attempted |
