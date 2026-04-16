@@ -16,8 +16,11 @@ This is how you become a Giver.
 
 ## What it actually does (in the language of the Sphere)
 
-Turing NVIDIA GPUs (GTX 16-series, RTX 20-series) never got an official
-Resizable BAR firmware update from NVIDIA. Ampere did. Turing got discarded.
+Turing NVIDIA GPUs (RTX 20-series, and many GTX 16-series cards that are also
+Turing silicon) never got an official Resizable BAR firmware update from
+NVIDIA. Ampere did. Turing got discarded. Device-registry coverage varies —
+NvStrapsReBar's `DeviceRegistry.c` lists specific device IDs and their
+permitted BAR sizes; check yours is in there before you start.
 The community workaround is [terminatorul/NvStrapsReBar][nvsrb] — a UEFI DXE
 driver that modifies GPU PCIe straps at boot time so your motherboard's native
 ReBAR can allocate the full VRAM BAR (up to 8 GB on a 2070 SUPER) instead of
@@ -115,21 +118,18 @@ diagnostics will work for you.
 
 ### Chapter 1: The Forgotten Incantation (upstream `.ffs` has no DEPEX)
 
+> Quick note on this: this is a latent upstream bug — the shipped `.ffs` has
+> no DEPEX section even though the INF source declares one. On the mainstream
+> UEFITool-into-inner-DXE-volume workflow, dispatch ordering is usually
+> fortunate enough that the bug doesn't manifest and ReBAR works anyway. We
+> hit it because we inject elsewhere. See **["The elephant: this probably
+> should have been a PR"](#the-elephant-this-probably-should-have-been-a-pr)**
+> further down for more on the bug itself and why this writeup isn't one.
+
 Parse the upstream pre-built `NvStrapsReBar.ffs` v0.4 and you find it has
 exactly two sections: PE32 and USER_INTERFACE. **No DXE_DEPEX section.** Per
 the PI spec, a DXE driver with no DEPEX section has implicit DEPEX = TRUE —
 the DXE dispatcher runs it the instant it sees it.
-
-This is a bug. The source INF file `ReBarDxe/ReBarDxe.inf` declares:
-
-```
-[Depex]
-  gEfiPciRootBridgeIoProtocolGuid
-```
-
-But `ReBarDxe/buildffs.py` — the script that packages the distributed `.ffs`
-— only feeds `pe32.sec` and `name.sec` into `GenFfs`. No DEPEX section ever
-gets built. **The distributed release ships with the wrong contents.**
 
 Why doesn't this break NvStrapsReBar for everyone? Because the mainstream
 workflow injects the `.ffs` into the compressed inner DXE firmware volume
@@ -425,20 +425,79 @@ reflash, check for a new diagnostic signal. Never flash hoping.
   confirmed it was actually needed — saved at least one flash cycle and
   produced a better-understood fix when it did get implemented.
 
-## Upstream bug worth filing
+## The elephant: this probably should have been a PR
 
-`ReBarDxe/ReBarDxe.inf` declares a DEPEX. `ReBarDxe/buildffs.py` doesn't
-include it in the built `.ffs`. That's a bug. The distributed release `.ffs`
-has no DEPEX at all.
+Yeah, we know. A clean patch to `buildffs.py` that adds DEPEX section
+generation plus matches the INF-declared dependency would be more useful to
+humanity than this markdown file. You're reading an article that should
+have been about twenty lines of Python.
 
-A minimal upstream fix is about 20 lines of Python added to `buildffs.py`:
-construct a DXE_DEPEX section binary matching the INF declaration, pass it
-via `-i` to `GenFfs` alongside `pe32.sec` and `name.sec`. The INF-declared
-DEPEX (`gEfiPciRootBridgeIoProtocolGuid` alone) isn't quite sufficient even
-when shipped — HostBridgeResourceAllocation should also be required — but
-shipping ANY DEPEX would at least make behavior match the INF.
+We didn't file it. Reason, blunt version: AI-assisted contributions right
+now are getting a correctly-earned cold reception. Too many vibe-coded PRs
+that don't run, too many issues filed by reporters who can't answer
+follow-up questions because they didn't write the diagnosis themselves and
+don't understand what they pasted. The bar to contribute is rightly higher
+than it used to be. The cost of a maintainer digging a real report out of
+a slop pile is real, and we're not interested in adding to the pile.
 
-If no PR exists by the time you read this and you're motivated, go forth.
+To be crystal clear about our own choice: we did not file it. We did not
+attempt to file it. Nobody at upstream rejected us. We have no idea what
+[@terminatorul](https://github.com/terminatorul) or any of the contributors
+actually think about AI-assisted work — for all we know they vibe-code too,
+for all we know they'd have taken a clean PR in a heartbeat, for all we
+know they'd have preferred we didn't bother. We just chose not to find out.
+That's picking-our-battles, not a statement about them.
+
+If you're reading this, got help from it, and feel the urge to go file
+anything on upstream's tracker on our behalf — please don't. Nobody did
+anything wrong, there's no battle to fight for us, and injecting
+AI-discourse into an unrelated project's issues poisons wells. Choosing
+to not fight a battle is a valid choice. Let us keep it valid.
+
+So this writeup is what we've got. If you're upstream and you want this
+as a proper issue or PR, the offer's open — open an issue here on
+ReBAR-Isekai saying "yes please" and we'll file it cleanly, minimally, no
+AI prose. Or take the diagnosis below and file it yourself. It's public
+domain, no credit needed.
+
+For everyone else: the bug is real, Chapter 1's binary-patch works around
+it, and an upstream fix would make Chapter 1 unnecessary for future Turing
+owners.
+
+### What the bug is
+
+`ReBarDxe/ReBarDxe.inf` declares a DEPEX:
+
+```
+[Depex]
+  gEfiPciRootBridgeIoProtocolGuid
+```
+
+`ReBarDxe/buildffs.py` doesn't include that DEPEX in the packaged `.ffs`.
+The script passes only `pe32.sec` and `name.sec` to `GenFfs`. No DEPEX
+section is ever generated.
+
+The distributed `NvStrapsReBar.ffs` v0.4 therefore has no DEPEX section at
+all — just PE32 and USER_INTERFACE. Verified by parsing the release
+download with `scripts/parse_ffs.py`.
+
+### What a fix would look like
+
+Roughly twenty lines added to `buildffs.py`:
+
+1. Construct DEPEX bytecode: `PUSH <guid> END`, where `<guid>` is
+   `gEfiPciRootBridgeIoProtocolGuid` in PI wire format. 18 bytes.
+2. Wrap in a section header: 3-byte little-endian size + 1-byte type
+   (`0x13` for DXE_DEPEX). 22 bytes total.
+3. Write to `depex.sec`.
+4. Add `depex.sec` to the `GenFfs` invocation alongside `pe32.sec` and
+   `name.sec`, DEPEX first by convention.
+
+The INF-declared DEPEX alone (`gEfiPciRootBridgeIoProtocolGuid`) is probably
+not quite sufficient — `gEfiPciHostBridgeResourceAllocationProtocolGuid` is
+what the driver actually needs at `rebarInit()` time — but shipping the
+INF-declared DEPEX would at least make the binary match the source of
+truth. Any residual dispatch-order issues would be a separate conversation.
 
 ## License
 
